@@ -33,7 +33,7 @@ def _run(data, **kw):
     return slim_mc(X_train=X_train, y_train=y_train, X_test=X_test, y_test=y_test, **params)
 
 
-# ----------------------------------------------------------------------------- end-to-end
+# end-to-end
 @pytest.mark.parametrize("version", VERSIONS)
 def test_all_versions_run_and_are_consistent(iris_split, version):
     X_train, X_test, y_train, y_test = iris_split
@@ -83,7 +83,7 @@ def test_invalid_labels_rejected(iris_split):
         slim_mc(X_train=X_train, y_train=y_train, n_classes=2, n_iter=1, pop_size=4)
 
 
-# ----------------------------------------------------------------------------- operators
+# operators
 def _base_population(X, version, K=3, mask_mode="bernoulli"):
     """Build one base individual + an inflate operator outside the solver."""
     from slim_gsgp.algorithms.SLIM_GSGP_MC.representations.block import MultiBlock
@@ -156,7 +156,7 @@ def test_sample_mask():
     assert sample_mask(4, "all") == [1, 1, 1, 1]
 
 
-# ----------------------------------------------------------------------------- fitness
+# fitness
 def test_fitness_functions_match_sklearn():
     torch.manual_seed(0)
     logits = torch.randn(50, 4)
