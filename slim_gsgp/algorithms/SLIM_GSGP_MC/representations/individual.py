@@ -66,6 +66,7 @@ class MCIndividual:
         self.fitness = None
         self.test_fitness = None
         self.version = None
+        self._train_logits = None  # cache of logits(testing=False)
         self._compute_size_attributes()
 
     def _compute_size_attributes(self):
@@ -79,6 +80,23 @@ class MCIndividual:
             self.depth_per_class.append(_class_depth([b.depths[k] for b in active]))
         self.nodes_count = sum(self.nodes_per_class)
         self.depth = max(self.depth_per_class)
+
+    @property
+    def compact_nodes_count(self):
+        """
+        Nodes of the equivalent expression of a SLIM+ individual after merging the constants of its deltas.
+
+        ms*(2*sig(t) - 1)       = 2ms*sig(t) - ms      -> a*sig(t),        3 nodes besides t instead of 7
+        ms*(1 - 2/(1 + |t|))    = ms - 2ms/(1 + |t|)   -> a/(1 + |t|),     5 nodes besides t instead of 9
+        The constants of all blocks of a class are summed into one term. Predictions do not change.
+        """
+        assert self.operator == "sum", "only defined for the additive (SLIM+) versions"
+        total = self.nodes_count
+        for k in range(self.n_classes):
+            one_tree = [b for b in self.collection[1:] if b.mask[k] and len(b.components[k].structure) == 3]
+            if one_tree:
+                total += 2 - 4 * len(one_tree)  # one constant and the operator that joins it
+        return total
 
     def __len__(self):
         return self.size
@@ -103,7 +121,11 @@ class MCIndividual:
 
     def logits(self, testing=False):
         """Logit matrix (n, K) from the cached semantics."""
-        return self._aggregate(self.test_semantics if testing else self.train_semantics)
+        if testing:
+            return self._aggregate(self.test_semantics)
+        if self._train_logits is None:
+            self._train_logits = self._aggregate(self.train_semantics)
+        return self._train_logits
 
     def evaluate(self, ffunction, y, testing=False):
         """Evaluate with a classification fitness ffunction(y_true, logits). Non-finite -> +inf."""

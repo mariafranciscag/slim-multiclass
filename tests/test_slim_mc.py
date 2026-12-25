@@ -165,3 +165,89 @@ def test_fitness_functions_match_sklearn():
     assert float(cross_entropy(y, logits)) == pytest.approx(ref_ce, rel=1e-5)
     ref_f1 = f1_score(y.numpy(), logits.argmax(1).numpy(), average="macro", zero_division=0)
     assert float(macro_f1_loss(y, logits)) == pytest.approx(1 - ref_f1, abs=1e-6)
+
+
+# ------------------------------------------------------------------ optional improvements
+def _iris_tensors():
+    iris = load_iris()
+    return torch.tensor(iris.data, dtype=torch.float32), torch.tensor(iris.target)
+
+
+def _improved(X, y, **kwargs):
+    params = dict(n_iter=15, pop_size=20, init_depth=2, seed=1, mask_mode="one_hot", slim_version="SLIM+SIG1",
+                  ms_upper=10, test_elite=False)
+    return slim_mc(X_train=X, y_train=y, **{**params, **kwargs})
+
+
+@pytest.mark.parametrize("operator", ["sum", "mul"])
+def test_optimal_step_never_increases_the_loss(operator):
+    from slim_gsgp.algorithms.SLIM_GSGP_MC.operators.mutators import optimal_step
+    torch.manual_seed(0)
+    y = torch.randint(0, 3, (80,))
+    for _ in range(20):
+        logits, direction = torch.randn(80, 3), torch.zeros(80, 3)
+        direction[:, 1] = 2 * torch.rand(80) - 1
+        if operator == "mul":
+            direction = direction * logits
+        ms, loss = optimal_step(logits, direction, y, ms_max=10)
+        assert abs(ms) <= 10
+        assert loss <= float(torch.nn.functional.cross_entropy(logits, y)) + 1e-5
+
+
+@pytest.mark.parametrize("version", ["SLIM+SIG2", "SLIM*SIG2", "SLIM+SIG1", "SLIM*SIG1", "SLIM+ABS", "SLIM*ABS"])
+def test_improved_options_run_and_predict_consistently(version):
+    X, y = _iris_tensors()
+    elite = _improved(X, y, slim_version=version, ms_mode="optimal", n_candidates=3, class_mode="error",
+                      deflate_mode="least_harm", class_balance=0.5, parsimony=1e-4)
+    assert torch.allclose(elite.logits(), elite.predict_logits(X), rtol=1e-3, atol=1e-3)
+
+
+def test_refine_prunes_without_exceeding_the_tolerance():
+    from slim_gsgp.algorithms.SLIM_GSGP_MC.refine import refine
+    X, y = _iris_tensors()
+    elite = _improved(X, y, ms_mode="optimal", n_candidates=3)
+
+    def loss(m):
+        return float(torch.nn.functional.cross_entropy(m.predict_logits(X), y))
+
+    refit, pruned = refine(elite, X, y, tol=0), refine(elite, X, y, tol=0.05)
+    assert loss(refit) <= loss(elite) + 1e-3
+    assert loss(pruned) <= loss(refit) * 1.05 + 1e-3
+    assert pruned.nodes_count <= refit.nodes_count == elite.nodes_count
+
+
+def test_fast_step_matches_the_general_one():
+    from slim_gsgp.algorithms.SLIM_GSGP_MC.operators.mutators import optimal_step, optimal_steps_one_class
+    torch.manual_seed(0)
+    y, logits, units = torch.randint(0, 4, (100,)), torch.randn(100, 4), 2 * torch.rand(5, 100) - 1
+    before = float(torch.nn.functional.cross_entropy(logits, y))
+    steps, change = optimal_steps_one_class(logits, units, 2, y, ms_max=10, n_steps=20)
+    for i in range(5):
+        direction = torch.zeros(100, 4)
+        direction[:, 2] = units[i]
+        ms, loss = optimal_step(logits, direction, y, ms_max=10, n_steps=20)
+        assert abs(ms - float(steps[i])) < 1e-2
+        assert abs(loss - before - float(change[i])) < 1e-4
+
+
+@pytest.mark.parametrize("version", ["SLIM+SIG1", "SLIM+ABS"])
+def test_compact_count_matches_the_compact_expression(version):
+    """Rebuild z_k as base + constant + sum of a*sig(t) or a/(1+|t|): same logits, nodes counted by hand."""
+    from slim_gsgp.algorithms.GSGP.representations.tree_utils import apply_tree
+    X, y = _iris_tensors()
+    elite = _improved(X, y, slim_version=version, ms_mode="optimal", n_candidates=3)
+    z, nodes = elite.collection[0].predict(X), sum(elite.collection[0].nodes)
+    for k in range(3):
+        constant, active = 0.0, [b.components[k] for b in elite.collection[1:] if b.mask[k]]
+        for c in active:
+            out, ms = apply_tree(c.structure[1], X), float(c.structure[-1])
+            if version == "SLIM+SIG1":
+                z[k], constant = z[k] + 2 * ms * torch.sigmoid(out), constant - ms
+                nodes += 1 + 3 + c.structure[1].nodes  # +, a, *, sig
+            else:
+                z[k], constant = z[k] - 2 * ms / (1 + torch.abs(out)), constant + ms
+                nodes += 1 + 5 + c.structure[1].nodes  # +, a, /, 1, +, abs
+        if active:
+            z[k], nodes = z[k] + constant, nodes + 2
+    assert torch.allclose(z.T, elite.predict_logits(X), atol=1e-3)
+    assert nodes == elite.compact_nodes_count

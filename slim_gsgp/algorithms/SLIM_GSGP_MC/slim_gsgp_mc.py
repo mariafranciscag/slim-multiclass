@@ -42,7 +42,7 @@ from slim_gsgp.utils.utils import verbose_reporter
 class SLIM_GSGP_MC:
     def __init__(self, pi_init, initializer, selector, inflate_mutator, deflate_mutator, ms, find_elit_func,
                  n_classes, p_inflate=0.3, pop_size=100, seed=0, operator="sum", copy_parent=True,
-                 settings_dict=None, **kwargs):
+                 settings_dict=None, parsimony=0.0, **kwargs):
         self.pi_init = pi_init
         self.initializer = initializer
         self.selector = selector
@@ -58,6 +58,7 @@ class SLIM_GSGP_MC:
         self.operator = operator
         self.copy_parent = copy_parent
         self.settings_dict = settings_dict
+        self.parsimony = parsimony
 
         Tree.FUNCTIONS = GP_Tree.FUNCTIONS = pi_init["FUNCTIONS"]
         Tree.TERMINALS = GP_Tree.TERMINALS = pi_init["TERMINALS"]
@@ -74,6 +75,13 @@ class SLIM_GSGP_MC:
             base = MultiBlock(components, [1] * self.n_classes, self.operator)
             individuals.append(MCIndividual([base], operator=self.operator))
         return MCPopulation(individuals)
+
+    def _penalise(self, population):
+        """Add the size penalty to the training fitness (recomputed every generation by evaluate)."""
+        if self.parsimony > 0:
+            for ind in population.population:
+                ind.fitness += self.parsimony * ind.nodes_count
+            population.fit = [ind.fitness for ind in population.population]
 
     @staticmethod
     def _copy(parent):
@@ -122,6 +130,7 @@ class SLIM_GSGP_MC:
         population = self._initial_population()
         population.calculate_semantics(X_train)
         population.evaluate(ffunction, y=y_train, n_jobs=n_jobs)
+        self._penalise(population)
         self.elites, self.elite = self.find_elit_func(population, n_elites)
         if test_elite:
             population.calculate_semantics(X_test, testing=True)
@@ -138,6 +147,7 @@ class SLIM_GSGP_MC:
             population = MCPopulation(offs[: self.pop_size])
             population.calculate_semantics(X_train)
             population.evaluate(ffunction, y=y_train, n_jobs=n_jobs)
+            self._penalise(population)
             self.population = population
             self.elites, self.elite = self.find_elit_func(population, n_elites)
             if test_elite:
